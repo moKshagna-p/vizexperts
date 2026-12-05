@@ -81,9 +81,11 @@ def annotated(image, labels, parts):
             ]
             if len(points) >= 3:
                 draw.line(points + [points[0]], fill=color, width=3)
-        if part.pixels > labels.size * 0.02:
-            continue
-        anchor = (round((x + width) * scale) + 4, max(0, round(y * scale) - 10))
+        anchor = (
+            (round(x * scale) + 10, round(y * scale) + 10)
+            if part.pixels > labels.size * 0.02
+            else (round((x + width) * scale) + 4, max(0, round(y * scale) - 10))
+        )
         text = str(part.stencil)
         box = draw.textbbox(anchor, text, font=font(19))
         while any(
