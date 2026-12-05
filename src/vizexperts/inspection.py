@@ -5,6 +5,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .appearance import reference_colour_support
 from .features import UnmappedFeature, detect_unmapped_features
 from .registration import estimate_transform, normalize_lighting
 
@@ -166,6 +167,39 @@ def part_evidence(real, region, bbox):
     )
 
 
+def classify_part(reference, real, region, bbox, cad=None):
+    """Combine geometry with informative normal-reference appearance evidence."""
+    support, std, flat, gradient90 = part_evidence(real, region, bbox)
+    _, _, width, height = bbox
+    colour = reference_colour_support(reference, real, region, bbox, cad)
+    if colour is not None:
+        status = "present" if colour >= 0.85 else "missing" if colour <= 0.65 else "uncertain"
+        reason = (
+            f"Localized reference-colour support: {colour:.2f}. "
+            "Colour loss can also indicate occlusion or a wrong-colour component."
+        )
+        return status, reason, support, std, flat
+    # shortcut: heuristic evidence thresholds, calibrate on labelled captures before production.
+    if support >= 0.65 or (support >= 0.30 and (std > 8 or gradient90 > 30) and flat < 0.72):
+        status = "present"
+    elif support < 0.20 or (std < 5 and gradient90 < 20) or (flat > 0.75 and support < 0.60):
+        status = "missing"
+    else:
+        status = "uncertain"
+    if status == "missing" and min(width, height) / max(width, height) < 0.35:
+        status = "uncertain"
+    if status == "present" and support < 0.65:
+        _, reference_std, _, _ = part_evidence(reference, region, bbox)
+        if std < reference_std * 0.60:
+            status = "uncertain"
+    reasons = {
+        "present": "Expected boundary and/or local surface evidence is visible",
+        "missing": "Expected part lacks boundary or surface evidence; check the highlighted region",
+        "uncertain": "Boundary and surface evidence disagree; visual review required",
+    }
+    return status, reasons[status], support, std, flat
+
+
 def inspect(directory: Path, real_path: Path) -> Inspection:
     cad, labels, entries, warnings = load_case(directory)
     real = read_image(real_path)
@@ -236,26 +270,8 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
                 )
             )
             continue
-        support, std, flat, gradient90 = part_evidence(normalized, region, bbox)
-        # shortcut: heuristic evidence thresholds, calibrate on labelled captures before production.
-        if support >= 0.65 or (support >= 0.30 and (std > 8 or gradient90 > 30) and flat < 0.72):
-            status = "present"
-        elif support < 0.20 or (std < 5 and gradient90 < 20) or (flat > 0.75 and support < 0.60):
-            status = "missing"
-        else:
-            status = "uncertain"
-        if status == "missing" and min(width, height) / max(width, height) < 0.35:
-            status = "uncertain"
-        if status == "present" and support < 0.65:
-            _, reference_std, _, _ = part_evidence(reference, region, bbox)
-            if std < reference_std * 0.60:
-                status = "uncertain"
-        reasons = {
-            "present": "Expected boundary and/or local surface evidence is visible",
-            "missing": "Expected part lacks boundary or surface evidence; check the highlighted region",
-            "uncertain": "Boundary and surface evidence disagree; visual review required",
-        }
-        results.append(Part(name, stencil, area, bbox, status, reasons[status], support, std, flat))
+        status, reason, support, std, flat = classify_part(reference, normalized, region, bbox, cad)
+        results.append(Part(name, stencil, area, bbox, status, reason, support, std, flat))
     warnings.append(
         "Missing means absent at the expected location; displacement or occlusion can give the same result. "
         "Scores are heuristic evidence, not calibrated probabilities."
