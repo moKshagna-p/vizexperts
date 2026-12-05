@@ -1,0 +1,27 @@
+[project]
+name = "vizexperts"
+version = "0.1.0"
+description = "CAD-guided assembly inspection with auditable per-part evidence"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "numpy>=2.0,<3",
+  "opencv-python-headless>=4.10,<6",
+  "pillow>=11,<14",
+  "streamlit>=1.50,<2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.12"]
+
+[project.scripts]
+vizexperts = "vizexperts.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
