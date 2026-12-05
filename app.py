@@ -1,0 +1,170 @@
+import io
+import json
+from collections import Counter
+from pathlib import Path
+
+import streamlit as st
+
+from vizexperts.inspection import inspect, load_case, read_image
+from vizexperts.report import (
+    ARCHITECTURE,
+    annotated,
+    architecture_image,
+    inventory_image,
+    report_image,
+)
+
+st.set_page_config(page_title="VizExperts | Assembly inspection", layout="wide")
+st.title("Assembly inspection")
+st.caption(
+    "Compare physical parts with the CAD assembly. Inspect the evidence before accepting a result."
+)
+
+with st.sidebar:
+    st.header("Inspection inputs")
+    root = Path(st.text_input("Dataset folder", "data"))
+    cases = sorted({p.parent for p in root.rglob("0000.json")}) if root.is_dir() else []
+    if not cases:
+        st.info("Download the assignment files into data/, preserving the TestCase2 folder.")
+        st.stop()
+    case = st.selectbox(
+        "Assembly view", cases, format_func=lambda p: "Front view" if p == root else p.name
+    )
+    photos = sorted(case.glob("BG*.png"))
+    if not photos:
+        st.error("This case has no BG*.png photos. Check the dataset folder.")
+        st.stop()
+    photo = st.selectbox("Real image", photos, format_func=lambda p: p.name)
+    run = st.button("Inspect assembly", type="primary", width="stretch")
+    st.divider()
+    st.caption("Local processing. No image uploads or paid services.")
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def run_inspection(directory, image, modified):
+    return inspect(Path(directory), Path(image))
+
+
+if run:
+    with st.spinner("Checking alignment and part evidence…"):
+        try:
+            stamps = tuple(
+                p.stat().st_mtime_ns
+                for p in [photo, case / "FG_00.png", case / "Mask_00_00.bmp", case / "0000.json"]
+            )
+            result = run_inspection(str(case), str(photo), stamps)
+            st.session_state["inspection"] = (str(case), str(photo), result)
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            st.error(f"Inspection could not run: {error}")
+            st.stop()
+
+inspection_tab, architecture_tab = st.tabs(["Inspect parts", "Placement and dimensions"])
+
+with inspection_tab:
+    saved = st.session_state.get("inspection")
+    if not saved or saved[:2] != (str(case), str(photo)):
+        st.info("Select a view and photo, then choose Inspect assembly.")
+        col1, col2 = st.columns(2)
+        try:
+            with col1:
+                st.subheader("CAD reference")
+                st.image(
+                    read_image(case / "FG_00.png"),
+                    channels="BGR",
+                    width="stretch",
+                    alt="CAD assembly render",
+                )
+            with col2:
+                st.subheader("Physical assembly")
+                st.image(
+                    read_image(photo),
+                    channels="BGR",
+                    width="stretch",
+                    alt="Selected physical assembly photograph",
+                )
+        except ValueError as error:
+            st.error(str(error))
+    else:
+        result = saved[2]
+        counts = Counter(part.status for part in result.parts)
+        if counts["missing"]:
+            st.error(f"{counts['missing']} missing candidate(s). Review the red regions below.")
+        elif counts["uncertain"]:
+            st.warning("Some parts require review. Check alignment and the highlighted regions.")
+        else:
+            st.success(
+                "Visible parts have supporting evidence. Hidden parts still need another view."
+            )
+        for column, status in zip(
+            st.columns(4), ["present", "missing", "uncertain", "not_observable"]
+        ):
+            column.metric(status.replace("_", " ").capitalize(), counts[status])
+        cad, labels, _, _ = load_case(case)
+        real = read_image(photo)
+        left, right = st.columns(2)
+        with left:
+            st.subheader("CAD reference")
+            st.image(
+                annotated(cad, labels, result.parts),
+                width="stretch",
+                alt="CAD part regions labelled with JSON IDs and inspection status",
+            )
+        with right:
+            st.subheader("Physical assembly")
+            st.image(
+                annotated(real, labels, result.parts),
+                width="stretch",
+                alt="Real image with green present, red missing and amber uncertain regions",
+            )
+        st.caption(
+            "Green: present · Red: missing candidate · Amber: review. Numbers are JSON stencil IDs."
+        )
+        rows = [
+            {
+                "ID": p.stencil,
+                "Part": p.name,
+                "Result": p.status.replace("_", " "),
+                "Boundary support": p.boundary_support,
+                "Evidence": p.reason,
+            }
+            for p in result.parts
+        ]
+        st.subheader("Part inventory")
+        st.dataframe(rows, hide_index=True, width="stretch")
+        with st.expander("Assumptions and evidence"):
+            st.write(f"Casing outline support: {result.alignment_support:.2f}")
+            for warning in result.warnings:
+                st.write(warning)
+            st.write(
+                "The current detector uses boundary support and surface texture. Thresholds were developed on these supplied examples; no independent accuracy estimate is available."
+            )
+        pdf = io.BytesIO()
+        report_image(cad, real, labels, result).save(
+            pdf,
+            format="PDF",
+            save_all=True,
+            append_images=[inventory_image(result), architecture_image()],
+            resolution=160,
+        )
+        col1, col2 = st.columns(2)
+        col1.download_button(
+            "Download inspection PDF",
+            pdf.getvalue(),
+            file_name=f"{photo.stem}-inspection.pdf",
+            mime="application/pdf",
+        )
+        col2.download_button(
+            "Download part results",
+            json.dumps(result.to_dict(), indent=2),
+            file_name=f"{photo.stem}-results.json",
+            mime="application/json",
+        )
+
+with architecture_tab:
+    st.subheader("From presence checking to measurement")
+    st.write(
+        "This is the proposed architecture for Problem 2. The current app does not measure physical dimensions."
+    )
+    for title, body in ARCHITECTURE:
+        st.markdown(f"**{title}**")
+        st.write(body)
