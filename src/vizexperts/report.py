@@ -61,7 +61,7 @@ def _has_dejavu():
         return False
 
 
-def annotated(image, labels, parts, transform=None):
+def annotated(image, labels, parts, transform=None, features=()):
     if transform is not None:
         labels = cv2.warpPerspective(
             labels,
@@ -110,6 +110,21 @@ def annotated(image, labels, parts, transform=None):
         label_boxes.append(box)
         draw.rectangle((box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3), fill=color)
         draw.text(anchor, text, fill="white", font=font(19))
+    matrix = np.eye(3) if transform is None else np.asarray(transform, dtype=np.float64)
+    for feature in features:
+        x, y, width, height = feature.bbox
+        corners = np.float32([[[x, y], [x + width, y], [x + width, y + height], [x, y + height]]])
+        projected = cv2.perspectiveTransform(corners, matrix)[0] * scale
+        points = [tuple(map(round, point)) for point in projected]
+        color = COLORS["uncertain"]
+        draw.line(points + [points[0]], fill=color, width=3)
+        anchor = (
+            min(output.width - 45, max(p[0] for p in points) + 4),
+            max(0, min(p[1] for p in points) - 12),
+        )
+        box = draw.textbbox(anchor, feature.tag, font=font(19))
+        draw.rectangle((box[0] - 3, box[1] - 3, box[2] + 3, box[3] + 3), fill=color)
+        draw.text(anchor, feature.tag, fill="white", font=font(19))
     return output
 
 
@@ -120,6 +135,7 @@ def report_image(cad, real, labels, inspection):
         labels,
         inspection.parts if inspection.cad_to_image is not None else [],
         inspection.cad_to_image,
+        features=inspection.unmapped_features,
     )
     width = left.width + right.width + 90
     panel_height = max(left.height, right.height)
@@ -159,6 +175,13 @@ def report_image(cad, real, labels, inspection):
         font=font(19),
         spacing=6,
     )
+    if inspection.unmapped_features:
+        draw.text(
+            (650, panel_height + 365),
+            f"U markers: {len(inspection.unmapped_features)} visible feature(s) without CAD part IDs; review required.",
+            fill=COLORS["uncertain"],
+            font=font(19),
+        )
     return canvas
 
 
@@ -211,6 +234,13 @@ def inventory_image(result):
         font=font(22),
         spacing=9,
     )
+    if result.unmapped_features:
+        draw.text(
+            (60, 1740),
+            f"Unmapped physical features: {', '.join(f.tag for f in result.unmapped_features)}. No CAD part identity assigned.",
+            fill=COLORS["uncertain"],
+            font=font(22),
+        )
     return canvas
 
 
@@ -222,7 +252,11 @@ def export(directory: Path, real_path: Path, result: Inspection, destination: Pa
     page.save(destination / "report.png")
     annotated(cad, labels, result.parts).save(destination / "cad.png")
     annotated(
-        real, labels, result.parts if result.cad_to_image is not None else [], result.cad_to_image
+        real,
+        labels,
+        result.parts if result.cad_to_image is not None else [],
+        result.cad_to_image,
+        features=result.unmapped_features,
     ).save(destination / "real.png")
     (destination / "results.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n")
     with (destination / "parts.csv").open("w", newline="") as handle:

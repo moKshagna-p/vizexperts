@@ -55,25 +55,10 @@ with st.sidebar:
     st.caption("Photos stay on this computer. No paid services.")
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
-def run_inspection(directory, image, modified):
-    return inspect(Path(directory), Path(image))
-
-
 if run:
     with st.spinner("Checking alignment and part evidence…"):
         try:
-            stamps = tuple(
-                p.stat().st_mtime_ns
-                for p in [
-                    photo,
-                    case / "BG_00.png",
-                    case / "FG_00.png",
-                    case / "Mask_00_00.bmp",
-                    case / "0000.json",
-                ]
-            )
-            result = run_inspection(str(case), str(photo), stamps)
+            result = inspect(case, photo)
             st.session_state["inspection"] = (str(case), str(photo), result)
         except (ValueError, OSError, TypeError, KeyError) as error:
             st.error(f"Inspection could not run: {error}")
@@ -83,6 +68,8 @@ inspection_tab, architecture_tab = st.tabs(["Inspect parts", "Placement and dime
 
 with inspection_tab:
     saved = st.session_state.get("inspection")
+    if saved and not hasattr(saved[2], "unmapped_features"):
+        saved = None
     if not saved or saved[:2] != (str(case), str(photo)):
         st.info("Select a view and photo, then choose Inspect assembly.")
         col1, col2 = st.columns(2)
@@ -116,6 +103,10 @@ with inspection_tab:
             st.success(
                 "Visible parts have supporting evidence. Hidden parts still need another view."
             )
+        if result.unmapped_features:
+            st.warning(
+                f"{len(result.unmapped_features)} visible feature(s) have no CAD part label. Review the U markers."
+            )
         for column, status in zip(
             st.columns(4), ["present", "missing", "uncertain", "not_observable"]
         ):
@@ -138,13 +129,24 @@ with inspection_tab:
                     labels,
                     result.parts if result.cad_to_image is not None else [],
                     result.cad_to_image,
+                    features=result.unmapped_features,
                 ),
                 width="stretch",
                 alt="Real image with green present, red missing and amber uncertain regions",
             )
         st.caption(
-            "Green: present · Red: missing candidate · Amber: review. Numbers are JSON stencil IDs."
+            "Green: present · Red: missing candidate · Amber: review. Numbers are JSON stencil IDs; U markers have no CAD part identity."
         )
+        if result.unmapped_features:
+            st.subheader("Visible features without CAD part labels")
+            st.dataframe(
+                [
+                    {"Marker": feature.tag, "Result": "Review", "Reason": feature.reason}
+                    for feature in result.unmapped_features
+                ],
+                hide_index=True,
+                width="stretch",
+            )
         rows = [
             {
                 "ID": p.stencil,

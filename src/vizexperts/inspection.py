@@ -1,10 +1,11 @@
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from .features import UnmappedFeature, detect_unmapped_features
 from .registration import estimate_transform, normalize_lighting
 
 
@@ -30,6 +31,7 @@ class Inspection:
     cad_to_image: list[list[float]] | None = None
     registration_inliers: int = 0
     registration_method: str = "unregistered"
+    unmapped_features: list[UnmappedFeature] = field(default_factory=list)
 
     def to_dict(self):
         return asdict(self)
@@ -261,6 +263,15 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
     warnings.append(
         "Registration assumes the reference CAD view remains geometrically comparable. A homography cannot recover newly visible 3D surfaces."
     )
+    unmapped = (
+        detect_unmapped_features(cad, normalized, labels, results, valid)
+        if transform is not None
+        else []
+    )
+    if unmapped:
+        warnings.append(
+            "Unmapped feature markers indicate visible differences without CAD part identities; they are not confirmed extra or defective parts."
+        )
     return Inspection(
         real_path.name,
         alignment,
@@ -269,4 +280,5 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
         transform.tolist() if transform is not None else None,
         inliers,
         method,
+        unmapped,
     )

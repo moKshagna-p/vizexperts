@@ -13,6 +13,7 @@ def test_inspection_ui_shows_normal_and_missing_part_results():
     app.button[0].click().run()
     assert not app.exception
     assert [metric.value for metric in app.metric] == ["14", "0", "0", "18"]
+    assert any("U markers" in warning.value for warning in app.warning)
     app.selectbox[1].select(Path("data/BG_00_TestImage.png")).run()
     app.button[0].click().run()
     assert not app.exception
