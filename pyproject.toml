@@ -15,6 +15,7 @@ dev = ["pytest>=8,<10", "ruff>=0.12"]
 
 [project.scripts]
 vizexperts = "vizexperts.cli:main"
+vizexperts-benchmark = "vizexperts.benchmark:main"
 
 [build-system]
 requires = ["hatchling"]

@@ -72,11 +72,12 @@ def test_mask_noise_does_not_turn_hidden_part_into_visible_part(assembly):
     assert result.parts[2].status == "not_observable"
 
 
-def test_mismatched_canvas_is_rejected(assembly):
+def test_unverified_reference_canvas_does_not_produce_decisions(assembly):
     directory, image, _ = assembly
     cv2.imwrite(str(directory / "BG_00.png"), image[:200])
-    with pytest.raises(ValueError, match="dimensions"):
-        inspect(directory, directory / "BG_00.png")
+    result = inspect(directory, directory / "BG_00.png")
+    assert result.cad_to_image is None
+    assert all(part.status == "uncertain" for part in result.parts[:2])
 
 
 @pytest.mark.parametrize("value", [0, 256, "2", True])

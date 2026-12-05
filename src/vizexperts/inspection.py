@@ -5,6 +5,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .registration import estimate_transform, normalize_lighting
+
 
 @dataclass
 class Part:
@@ -25,6 +27,9 @@ class Inspection:
     alignment_support: float
     parts: list[Part]
     warnings: list[str]
+    cad_to_image: list[list[float]] | None = None
+    registration_inliers: int = 0
+    registration_method: str = "unregistered"
 
     def to_dict(self):
         return asdict(self)
@@ -36,6 +41,8 @@ def read_image(path: Path) -> np.ndarray:
         raise ValueError(f"Cannot read image: {path}")
     if image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] not in (3, 4):
         raise ValueError(f"Expected an 8-bit RGB/RGBA image: {path}")
+    if min(image.shape[:2]) < 32 or image.shape[0] * image.shape[1] > 25_000_000:
+        raise ValueError("Use a photo at least 32 pixels per side and at most 25 megapixels")
     return image[:, :, :3]
 
 
@@ -146,23 +153,56 @@ def part_evidence(real, region, bbox):
     gradient = cv2.magnitude(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1))[
         interior
     ]
+    gradient90 = float(np.percentile(gradient, 90))
+    # Relative flatness tolerates interpolation and exposure quantization in otherwise flat regions.
+    flat_threshold = max(2, gradient90 * 0.20)
     return (
         support,
         float(gray[interior].std()),
-        float(np.mean(gradient < 2)),
-        float(np.percentile(gradient, 90)),
+        float(np.mean(gradient < flat_threshold)),
+        gradient90,
     )
 
 
 def inspect(directory: Path, real_path: Path) -> Inspection:
     cad, labels, entries, warnings = load_case(directory)
     real = read_image(real_path)
-    if real.shape != cad.shape:
-        raise ValueError("This prototype requires the supplied CAD/photo canvas dimensions")
-    alignment = alignment_support(labels, real)
-    # shortcut: supplied images have matching camera poses; add verified registration for new views.
+    reference_path = directory / "BG_00.png"
+    reference = read_image(reference_path) if reference_path.is_file() else None
+    transform, inliers, method = None, 0, "unregistered"
+    aligned, valid = np.zeros_like(cad), np.zeros(labels.shape, bool)
+    if (
+        reference is not None
+        and reference.shape == cad.shape
+        and alignment_support(labels, reference) >= 0.70
+    ):
+        if real.shape == reference.shape and np.array_equal(real, reference):
+            transform = np.eye(3)
+            method = "reference photo"
+        else:
+            transform, inliers = estimate_transform(reference, real, labels)
+            if transform is not None:
+                method = "SIFT homography" if inliers else "foreground edge agreement"
+    if transform is not None:
+        inverse = np.linalg.inv(transform)
+        aligned = cv2.warpPerspective(real, inverse, labels.shape[::-1])
+        valid = (
+            cv2.warpPerspective(
+                np.ones(real.shape[:2], np.uint8),
+                inverse,
+                labels.shape[::-1],
+                flags=cv2.INTER_NEAREST,
+            )
+            > 0
+        )
+        normalized = normalize_lighting(reference, aligned, labels, valid)
+        alignment = alignment_support(labels, normalized)
+    else:
+        normalized, alignment = aligned, 0.0
     if alignment < 0.70:
-        warnings.append("Casing outline does not align reliably; all visible parts need review.")
+        transform = None
+        method = "unregistered"
+        warnings.append("No verified reference-to-photo registration; visible parts need review.")
     results = []
     for entry in entries:
         stencil, name = entry["StencilValue"], entry["Name"]
@@ -179,7 +219,22 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
         if alignment < 0.70:
             results.append(Part(name, stencil, area, bbox, "uncertain", "Alignment failed"))
             continue
-        support, std, flat, gradient90 = part_evidence(real, region, bbox)
+        x, y, width, height = bbox
+        visible = valid[y : y + height, x : x + width][region > 0]
+        raw = cv2.cvtColor(aligned[y : y + height, x : x + width], cv2.COLOR_BGR2GRAY)[region > 0]
+        if visible.mean() < 0.98 or np.mean((raw <= 3) | (raw >= 252)) > 0.40:
+            results.append(
+                Part(
+                    name,
+                    stencil,
+                    area,
+                    bbox,
+                    "uncertain",
+                    "Region is cropped or exposure has lost image detail",
+                )
+            )
+            continue
+        support, std, flat, gradient90 = part_evidence(normalized, region, bbox)
         # shortcut: heuristic evidence thresholds, calibrate on labelled captures before production.
         if support >= 0.65 or (support >= 0.30 and (std > 8 or gradient90 > 30) and flat < 0.72):
             status = "present"
@@ -187,6 +242,12 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
             status = "missing"
         else:
             status = "uncertain"
+        if status == "missing" and min(width, height) / max(width, height) < 0.35:
+            status = "uncertain"
+        if status == "present" and support < 0.65:
+            _, reference_std, _, _ = part_evidence(reference, region, bbox)
+            if std < reference_std * 0.60:
+                status = "uncertain"
         reasons = {
             "present": "Expected boundary and/or local surface evidence is visible",
             "missing": "Expected part lacks boundary or surface evidence; check the highlighted region",
@@ -197,4 +258,15 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
         "Missing means absent at the expected location; displacement or occlusion can give the same result. "
         "Scores are heuristic evidence, not calibrated probabilities."
     )
-    return Inspection(real_path.name, alignment, results, warnings)
+    warnings.append(
+        "Registration assumes the reference CAD view remains geometrically comparable. A homography cannot recover newly visible 3D surfaces."
+    )
+    return Inspection(
+        real_path.name,
+        alignment,
+        results,
+        warnings,
+        transform.tolist() if transform is not None else None,
+        inliers,
+        method,
+    )

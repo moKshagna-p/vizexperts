@@ -5,6 +5,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import cv2
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from .inspection import Inspection, largest_region, load_case, read_image
@@ -60,7 +61,14 @@ def _has_dejavu():
         return False
 
 
-def annotated(image, labels, parts):
+def annotated(image, labels, parts, transform=None):
+    if transform is not None:
+        labels = cv2.warpPerspective(
+            labels,
+            np.asarray(transform, dtype=np.float64),
+            image.shape[1::-1],
+            flags=cv2.INTER_NEAREST,
+        )
     scale = min(1.0, 1100 / image.shape[1])
     output = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     output = Image.fromarray(output).resize(
@@ -72,6 +80,8 @@ def annotated(image, labels, parts):
         if part.status == "not_observable" or part.bbox is None:
             continue
         region, bbox, _ = largest_region(labels, part.stencil)
+        if bbox is None:
+            continue
         contours, _ = cv2.findContours(region, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         x, y, width, _height = bbox
         color = COLORS[part.status]
@@ -104,9 +114,16 @@ def annotated(image, labels, parts):
 
 
 def report_image(cad, real, labels, inspection):
-    left, right = [annotated(image, labels, inspection.parts) for image in (cad, real)]
-    width = left.width * 2 + 90
-    canvas = Image.new("RGB", (width, left.height + 440), "#f5f8fc")
+    left = annotated(cad, labels, inspection.parts)
+    right = annotated(
+        real,
+        labels,
+        inspection.parts if inspection.cad_to_image is not None else [],
+        inspection.cad_to_image,
+    )
+    width = left.width + right.width + 90
+    panel_height = max(left.height, right.height)
+    canvas = Image.new("RGB", (width, panel_height + 440), "#f5f8fc")
     draw = ImageDraw.Draw(canvas)
     draw.text((30, 24), "VizExperts | Assembly inspection", fill="#18354c", font=font(36))
     draw.text((30, 76), inspection.image, fill="#4e6274", font=font(23))
@@ -119,7 +136,7 @@ def report_image(cad, real, labels, inspection):
     )
     canvas.paste(left, (30, 170))
     canvas.paste(right, (left.width + 60, 170))
-    y = left.height + 190
+    y = panel_height + 190
     for status, color in COLORS.items():
         count = sum(p.status == status for p in inspection.parts)
         draw.text(
@@ -129,14 +146,14 @@ def report_image(cad, real, labels, inspection):
     missing = [f"{p.stencil}: {p.name}" for p in inspection.parts if p.status == "missing"]
     text = "Missing candidates: " + ("; ".join(missing) or "None")
     draw.text(
-        (650, left.height + 190),
+        (650, panel_height + 190),
         "\n".join(textwrap.wrap(text, 92)),
         fill="#18354c",
         font=font(20),
         spacing=6,
     )
     draw.text(
-        (650, left.height + 295),
+        (650, panel_height + 295),
         "Heuristic prototype. Missing, displaced and occluded parts may look alike.\nHidden CAD parts are not classified as missing. Labels are JSON stencil IDs.",
         fill="#4e6274",
         font=font(19),
@@ -204,7 +221,9 @@ def export(directory: Path, real_path: Path, result: Inspection, destination: Pa
     page = report_image(cad, real, labels, result)
     page.save(destination / "report.png")
     annotated(cad, labels, result.parts).save(destination / "cad.png")
-    annotated(real, labels, result.parts).save(destination / "real.png")
+    annotated(
+        real, labels, result.parts if result.cad_to_image is not None else [], result.cad_to_image
+    ).save(destination / "real.png")
     (destination / "results.json").write_text(json.dumps(result.to_dict(), indent=2) + "\n")
     with (destination / "parts.csv").open("w", newline="") as handle:
         fields = list(asdict(result.parts[0]))
