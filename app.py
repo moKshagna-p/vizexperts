@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 from collections import Counter
@@ -35,9 +36,23 @@ with st.sidebar:
         st.error("This case has no BG*.png photos. Check the dataset folder.")
         st.stop()
     photo = st.selectbox("Real image", photos, format_func=lambda p: p.name)
+    uploaded = st.file_uploader(
+        "Additional photo of this assembly view", type=["png", "jpg", "jpeg"]
+    )
+    if uploaded is not None:
+        content = uploaded.getvalue()
+        upload_directory = root / ".uploads"
+        photo = upload_directory / f"{hashlib.sha256(content).hexdigest()}.png"
+        try:
+            upload_directory.mkdir(exist_ok=True)
+            if not photo.exists():
+                photo.write_bytes(content)
+        except OSError as error:
+            st.error(f"Cannot save the local photo. Check available storage: {error}")
+            st.stop()
     run = st.button("Inspect assembly", type="primary", width="stretch")
     st.divider()
-    st.caption("Local processing. No image uploads or paid services.")
+    st.caption("Photos stay on this computer. No paid services.")
 
 
 @st.cache_data(show_spinner=False, max_entries=8)
@@ -50,7 +65,13 @@ if run:
         try:
             stamps = tuple(
                 p.stat().st_mtime_ns
-                for p in [photo, case / "FG_00.png", case / "Mask_00_00.bmp", case / "0000.json"]
+                for p in [
+                    photo,
+                    case / "BG_00.png",
+                    case / "FG_00.png",
+                    case / "Mask_00_00.bmp",
+                    case / "0000.json",
+                ]
             )
             result = run_inspection(str(case), str(photo), stamps)
             st.session_state["inspection"] = (str(case), str(photo), result)
@@ -112,7 +133,12 @@ with inspection_tab:
         with right:
             st.subheader("Physical assembly")
             st.image(
-                annotated(real, labels, result.parts),
+                annotated(
+                    real,
+                    labels,
+                    result.parts if result.cad_to_image is not None else [],
+                    result.cad_to_image,
+                ),
                 width="stretch",
                 alt="Real image with green present, red missing and amber uncertain regions",
             )
@@ -133,10 +159,13 @@ with inspection_tab:
         st.dataframe(rows, hide_index=True, width="stretch")
         with st.expander("Assumptions and evidence"):
             st.write(f"Casing outline support: {result.alignment_support:.2f}")
+            st.write(f"Alignment method: {result.registration_method}")
+            if result.registration_inliers:
+                st.write(f"Verified registration inliers: {result.registration_inliers}")
             for warning in result.warnings:
                 st.write(warning)
             st.write(
-                "The current detector uses boundary support and surface texture. Thresholds were developed on these supplied examples; no independent accuracy estimate is available."
+                "The detector registers photos to the supplied real reference and normalizes lighting using casing pixels. Synthetic angle and lighting stress tests are available; independent camera captures have not been evaluated."
             )
         pdf = io.BytesIO()
         report_image(cad, real, labels, result).save(
