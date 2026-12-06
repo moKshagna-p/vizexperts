@@ -9,6 +9,8 @@ from .appearance import reference_colour_support
 from .features import UnmappedFeature, detect_unmapped_features
 from .registration import estimate_transform, normalize_lighting
 
+MAX_IMAGE_SIDE = 32766
+
 
 @dataclass
 class Part:
@@ -46,6 +48,8 @@ def read_image(path: Path) -> np.ndarray:
         raise ValueError(f"Expected an 8-bit RGB/RGBA image: {path}")
     if min(image.shape[:2]) < 32 or image.shape[0] * image.shape[1] > 25_000_000:
         raise ValueError("Use a photo at least 32 pixels per side and at most 25 megapixels")
+    if max(image.shape[:2]) > MAX_IMAGE_SIDE:
+        raise ValueError(f"Image sides must be at most {MAX_IMAGE_SIDE} pixels")
     return image[:, :, :3]
 
 
@@ -66,11 +70,23 @@ def read_labels(path: Path) -> np.ndarray:
     return image[:, :, 2]
 
 
+def case_file(directory: Path, suffix: str, legacy: str) -> Path:
+    candidates = sorted(directory.glob(f"*{suffix}"))
+    if (directory / legacy).is_file():
+        candidates.append(directory / legacy)
+    if len(candidates) != 1:
+        raise ValueError(f"Expected exactly one {suffix} or {legacy} file")
+    return candidates[0]
+
+
 def load_case(directory: Path):
-    mapping_path = directory / "0000.json"
-    mapping = json.loads(mapping_path.read_text())
+    mapping_path = case_file(directory, "_PartNamesToPixelMap.json", "0000.json")
+    try:
+        mapping = json.loads(mapping_path.read_text(encoding="utf-8-sig"))
+    except RecursionError as error:
+        raise ValueError("Part mapping JSON is nested too deeply") from error
     if not isinstance(mapping, dict) or len(mapping) != 1:
-        raise ValueError("Expected one mask entry in 0000.json")
+        raise ValueError("Expected one mask entry in the part mapping JSON")
     declared_mask, entries = next(iter(mapping.items()))
     if not isinstance(entries, list) or not entries:
         raise ValueError("Part mapping must contain a nonempty list")
@@ -86,16 +102,22 @@ def load_case(directory: Path):
         ids.add(value)
         names.add(name)
     # Inputs use two different names for the same supplied mask; resolve only within this case.
-    mask_path = directory / "Mask_00_00.bmp"
-    if not isinstance(declared_mask, str) or Path(declared_mask).name != declared_mask:
+    if (
+        not isinstance(declared_mask, str)
+        or not declared_mask
+        or declared_mask in {".", ".."}
+        or any(character in declared_mask for character in "/\\\x00")
+    ):
         raise ValueError("Mask filename must not include a path")
-    if (directory / declared_mask).is_file():
+    if list(directory.glob("*_Mask.png")) or (directory / "Mask_00_00.bmp").is_file():
+        mask_path = case_file(directory, "_Mask.png", "Mask_00_00.bmp")
+    else:
         mask_path = directory / declared_mask
     warnings = []
     if mask_path.name != declared_mask:
         warnings.append(f"Mapping names {declared_mask}; using supplied {mask_path.name}.")
     labels = read_labels(mask_path)
-    cad = read_image(directory / "FG_00.png")
+    cad = read_image(case_file(directory, "_CAD.png", "FG_00.png"))
     if labels.shape != cad.shape[:2]:
         raise ValueError("CAD and mask dimensions must match exactly")
     unknown = set(np.unique(labels).tolist()) - ids - {0}
@@ -138,6 +160,32 @@ def alignment_support(labels: np.ndarray, real: np.ndarray) -> float:
     return float(np.mean(distance[points[:, 1], points[:, 0]] <= tolerance))
 
 
+def silhouette_support(labels: np.ndarray, real: np.ndarray) -> float:
+    """Reject dense background edges that agree with every possible CAD outline."""
+    scale = min(1.0, 1000 / max(labels.shape))
+    size = (round(labels.shape[1] * scale), round(labels.shape[0] * scale))
+    foreground = cv2.resize((labels > 0).astype(np.uint8), size, interpolation=cv2.INTER_NEAREST)
+    contours, _ = cv2.findContours(foreground, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return 0.0
+    expected = np.zeros(foreground.shape, np.uint8)
+    cv2.drawContours(expected, [max(contours, key=cv2.contourArea)], -1, 1, -1)
+    gray = cv2.cvtColor(cv2.resize(real, size), cv2.COLOR_BGR2GRAY)
+    closed = cv2.morphologyEx(edges(gray), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    contours, _ = cv2.findContours(closed, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    best = 0.0
+    expected_area = np.count_nonzero(expected)
+    for contour in contours:
+        if not 0.5 * expected_area < cv2.contourArea(contour) < 1.4 * expected_area:
+            continue
+        observed = np.zeros_like(expected)
+        cv2.drawContours(observed, [contour], -1, 1, -1)
+        best = max(
+            best, np.count_nonzero(observed & expected) / np.count_nonzero(observed | expected)
+        )
+    return float(best)
+
+
 def part_evidence(real, region, bbox):
     x, y, width, height = bbox
     pad = round(max(width, height) * 0.25)
@@ -171,7 +219,11 @@ def classify_part(reference, real, region, bbox, cad=None):
     """Combine geometry with informative normal-reference appearance evidence."""
     support, std, flat, gradient90 = part_evidence(real, region, bbox)
     _, _, width, height = bbox
-    colour = reference_colour_support(reference, real, region, bbox, cad)
+    colour = (
+        reference_colour_support(reference, real, region, bbox, cad)
+        if reference is not None
+        else None
+    )
     if colour is not None:
         status = "present" if colour >= 0.85 else "missing" if colour <= 0.65 else "uncertain"
         reason = (
@@ -188,7 +240,7 @@ def classify_part(reference, real, region, bbox, cad=None):
         status = "uncertain"
     if status == "missing" and min(width, height) / max(width, height) < 0.35:
         status = "uncertain"
-    if status == "present" and (support < 0.65 or flat > 0.75):
+    if reference is not None and status == "present" and (support < 0.65 or flat > 0.75):
         _, reference_std, reference_flat, _ = part_evidence(reference, region, bbox)
         # A remaining seat or rim cannot establish presence when surface detail has disappeared.
         if (support < 0.65 and std < reference_std * 0.60) or (
@@ -207,7 +259,11 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
     cad, labels, entries, warnings = load_case(directory)
     real = read_image(real_path)
     reference_path = directory / "BG_00.png"
-    reference = read_image(reference_path) if reference_path.is_file() else None
+    reference = (
+        read_image(reference_path)
+        if reference_path.is_file() and reference_path.resolve() != real_path.resolve()
+        else None
+    )
     transform, inliers, method = None, 0, "unregistered"
     aligned, valid = np.zeros_like(cad), np.zeros(labels.shape, bool)
     if (
@@ -222,6 +278,17 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
             transform, inliers = estimate_transform(reference, real, labels)
             if transform is not None:
                 method = "SIFT homography" if inliers else "foreground edge agreement"
+    elif reference is None:
+        if real.shape == cad.shape and alignment_support(labels, real) >= 0.70:
+            transform, method = np.eye(3), "CAD outline agreement"
+        else:
+            transform, inliers = estimate_transform(cad, real, labels)
+            if transform is not None:
+                method = "CAD-to-photo SIFT homography" if inliers else "CAD edge agreement"
+        warnings.append(
+            "Four-file inspection uses CAD geometry, not a healthy real reference. "
+            "CAD render colours are not evidence of the physical part's colour."
+        )
     if transform is not None:
         inverse = np.linalg.inv(transform)
         aligned = cv2.warpPerspective(real, inverse, labels.shape[::-1])
@@ -234,14 +301,23 @@ def inspect(directory: Path, real_path: Path) -> Inspection:
             )
             > 0
         )
-        normalized = normalize_lighting(reference, aligned, labels, valid)
+        normalized = (
+            normalize_lighting(reference, aligned, labels, valid)
+            if reference is not None
+            else aligned
+        )
         alignment = alignment_support(labels, normalized)
+        # shortcut: silhouette thresholds assume comparable CAD/camera views; use calibrated pose for new views.
+        if reference is None and silhouette_support(labels, normalized) < 0.60:
+            alignment = 0.0
     else:
         normalized, alignment = aligned, 0.0
     if alignment < 0.70:
         transform = None
         method = "unregistered"
-        warnings.append("No verified reference-to-photo registration; visible parts need review.")
+        warnings.append(
+            "No verified CAD/reference-to-photo registration; visible parts need review."
+        )
     results = []
     for entry in entries:
         stencil, name = entry["StencilValue"], entry["Name"]

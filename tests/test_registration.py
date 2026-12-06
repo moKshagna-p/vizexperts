@@ -186,3 +186,27 @@ def test_gamma_does_not_turn_an_erased_bolt_into_a_present_part(tmp_path):
         "missing",
         "uncertain",
     }
+
+
+def test_four_file_feature_registration_uses_cad_and_retains_a_missing_part(textured_assembly):
+    directory, image, labels = textured_assembly
+    (directory / "BG_00.png").unlink()
+    image[labels == 2] = 110
+    transform = cv2.getRotationMatrix2D((400, 300), 11, 0.85)
+    query = cv2.warpAffine(image, transform, (800, 600))
+    query = cv2.resize(query, (1000, 750))
+    query_path = directory / "part_Real.png"
+    assert cv2.imwrite(str(query_path), query)
+    result = inspect(directory, query_path)
+    assert result.cad_to_image is not None
+    assert result.registration_method == "CAD-to-photo SIFT homography"
+    assert [p.status for p in result.parts] == ["present", "missing"]
+
+
+@pytest.mark.parametrize("shape", [(32, 40000), (40000, 32)])
+def test_local_image_loader_rejects_extreme_sides(tmp_path, shape):
+    image = np.full((*shape, 3), 100, np.uint8)
+    path = tmp_path / "wide.png"
+    assert cv2.imwrite(str(path), image)
+    with pytest.raises(ValueError, match="32766"):
+        read_image(path)

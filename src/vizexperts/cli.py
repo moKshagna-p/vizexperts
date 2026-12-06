@@ -11,17 +11,25 @@ def main():
     parser = argparse.ArgumentParser(description="Inspect CAD-guided part presence locally")
     parser.add_argument("directory", type=Path, help="Dataset folder containing case inputs")
     parser.add_argument(
-        "--image", type=Path, help="One photo; otherwise inspect all BG*.png files recursively"
+        "--image", type=Path, help="One photo; otherwise inspect BG*.png and *_Real images recursively"
     )
     parser.add_argument("--output", type=Path, default=Path("outputs"))
     args = parser.parse_args()
     if args.image:
         jobs = [(args.directory, args.image)]
     else:
+        mappings = set(args.directory.rglob("0000.json")) | set(
+            args.directory.rglob("*_PartNamesToPixelMap.json")
+        )
         jobs = [
             (p.parent, photo)
-            for p in sorted(args.directory.rglob("0000.json"))
-            for photo in sorted(p.parent.glob("BG*.png"))
+            for p in sorted(mappings)
+            for photo in sorted(
+                set(p.parent.glob("BG*.png"))
+                | set(p.parent.glob("*_Real.jpeg"))
+                | set(p.parent.glob("*_Real.jpg"))
+                | set(p.parent.glob("*_Real.png"))
+            )
         ]
     if not jobs:
         parser.error("No cases found. Download the dataset into the supplied directory first.")

@@ -142,3 +142,75 @@ def test_visible_rear_left_fastener_without_a_cad_region_is_flagged_for_review()
         for feature in candidates
     ), "The visible rear-left fastener must not disappear just because the CAD mask lacks it"
     assert all(feature.status == "review" for feature in candidates)
+
+
+def test_four_file_case_detects_a_missing_part_without_a_healthy_photo(assembly):
+    directory, image, labels = assembly
+    (directory / "BG_00.png").unlink()
+    image[labels == 2] = 100
+    query = directory / "assembly_Real.jpeg"
+    assert cv2.imwrite(str(query), image)
+    result = inspect(directory, query)
+    assert result.cad_to_image is not None
+    assert [part.status for part in result.parts] == ["present", "missing", "not_observable"]
+
+
+def test_assignment_suffix_filenames_load_the_existing_mapping_schema(assembly):
+    directory, cad, labels = assembly
+    (directory / "0000.json").rename(directory / "assembly_PartNamesToPixelMap.json")
+    (directory / "FG_00.png").rename(directory / "assembly_CAD.png")
+    (directory / "Mask_00_00.bmp").rename(directory / "assembly_Mask.png")
+    loaded_cad, loaded_labels, entries, warnings = load_case(directory)
+    assert np.array_equal(loaded_cad, cad)
+    assert np.array_equal(loaded_labels, labels)
+    assert len(entries) == 3
+    assert warnings
+
+
+@pytest.mark.parametrize("kind", ["shifted", "black", "white", "noise"])
+def test_four_file_registration_rejects_unverified_photos(assembly, kind):
+    directory, image, _ = assembly
+    (directory / "BG_00.png").unlink()
+    if kind == "shifted":
+        image = cv2.warpAffine(image, np.float32([[1, 0, 70], [0, 1, 65]]), (400, 400))
+    elif kind == "noise":
+        image = np.random.default_rng(751).integers(0, 256, image.shape, dtype=np.uint8)
+    else:
+        image[:] = 0 if kind == "black" else 255
+    query = directory / "assembly_Real.png"
+    assert cv2.imwrite(str(query), image)
+    result = inspect(directory, query)
+    assert result.cad_to_image is None
+    assert all(p.status == "uncertain" for p in result.parts[:2])
+
+
+def test_cad_colour_is_not_used_as_a_healthy_physical_colour_reference(assembly):
+    directory, image, labels = assembly
+    cad = image.copy()
+    cad[labels == 1] = (150, 75, 20)
+    assert cv2.imwrite(str(directory / "FG_00.png"), cad)
+    (directory / "BG_00.png").unlink()
+    query = directory / "assembly_Real.png"
+    assert cv2.imwrite(str(query), image)
+    result = inspect(directory, query)
+    assert [p.status for p in result.parts] == ["present", "present", "not_observable"]
+
+
+def test_a_legacy_named_query_is_not_its_own_healthy_reference(assembly):
+    directory, image, labels = assembly
+    image[labels == 2] = 100
+    photo = directory / "BG_00.png"
+    assert cv2.imwrite(str(photo), image)
+    result = inspect(directory, photo)
+    assert result.registration_method == "CAD outline agreement"
+    assert any("Four-file inspection" in warning for warning in result.warnings)
+    assert [p.status for p in result.parts] == ["present", "missing", "not_observable"]
+
+
+def test_foreground_lost_during_silhouette_downsampling_requires_review():
+    from vizexperts.inspection import silhouette_support
+
+    labels = np.zeros((32, 32766), np.uint8)
+    labels[10:22, 100:32000] = 1
+    image = np.repeat((labels * 100)[:, :, None], 3, axis=2)
+    assert silhouette_support(labels, image) == 0
