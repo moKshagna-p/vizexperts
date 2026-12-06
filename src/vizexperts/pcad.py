@@ -1,9 +1,9 @@
 """Router-only PCAD benchmark using component STL masks and normal-reference calibration.
 
 Run: uv run python -m vizexperts.pcad data/pcad-router --split heldout
-Requires the selected public photos/renders, five named STLs, and manifest.json.
-This adapter verifies photo registration, but does not use the original app's
-whole-casing outline gate. Camera fitting is approximate, not metrology.
+Requires the selected public photos/renders and five named STLs (see README).
+Reports both the component classifier and the full app, including its outline,
+visibility and exposure checks. Camera fitting is approximate, not metrology.
 """
 
 import argparse
@@ -15,7 +15,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .inspection import classify_part, largest_region, part_evidence, read_image
+from .inspection import classify_part, inspect, largest_region, part_evidence, read_image
 from .registration import estimate_transform, normalize_lighting
 
 PARTS = {
@@ -128,10 +128,26 @@ def prepare(root):
             ):
                 raise ValueError(f"Insufficient normal-reference CAD calibration for frame {frame}")
             labels = cv2.warpAffine(labels, affine, (800, 800), flags=cv2.INTER_NEAREST)
+            cad = read_image(root / "renders" / f"{frame:03}.png")
+            if cad.shape != reference.shape:
+                raise ValueError(f"PCAD render and reference dimensions differ at frame {frame}")
+            cad = cv2.warpAffine(cad, affine, (800, 800))
             destination = root / "projected" / f"{frame:03}"
             destination.mkdir(parents=True, exist_ok=True)
-            if not cv2.imwrite(str(destination / "labels.png"), labels):
-                raise OSError(f"Cannot write CAD masks: {destination}")
+            for filename, image in {
+                "labels.png": labels,
+                "FG_00.png": cad,
+                "BG_00.png": reference,
+            }.items():
+                if not cv2.imwrite(str(destination / filename), image):
+                    raise OSError(f"Cannot write prepared CAD input: {destination / filename}")
+            mapping = {
+                "labels.png": [
+                    {"Name": name, "StencilValue": identity}
+                    for identity, name in {**PARTS, 3: "body"}.items()
+                ]
+            }
+            (destination / "0000.json").write_text(json.dumps(mapping, indent=2) + "\n")
             records.append({"frame": frame, "affine": affine.tolist(), "correlation": correlation})
     (root / "projection-calibration.json").write_text(json.dumps(records, indent=2) + "\n")
     return records
@@ -157,11 +173,11 @@ def baseline(reference, query, region, bbox):
     return result
 
 
-def summary(rows, key):
+def summary(rows, key, registration_key="registered"):
     parts = [part for row in rows for part in row["parts"]]
     return {
         "images": len(rows),
-        "registered_images": sum(row["registered"] for row in rows),
+        "registered_images": sum(row[registration_key] for row in rows),
         "parts": len(parts),
         "correct": sum(p["expected"] == p[key] for p in parts),
         "missing_total": sum(p["expected"] == "missing" for p in parts),
@@ -212,6 +228,8 @@ def evaluate(root, split):
             query = read_image(path)
             if query.shape != reference.shape:
                 raise ValueError(f"PCAD photo and reference dimensions differ: {path}")
+            full_result = inspect(root / "projected" / f"{frame:03}", path)
+            full_parts = {part.stencil: part for part in full_result.parts}
             transform, inliers = estimate_transform(reference, query, labels)
             if transform is not None:
                 query = cv2.warpPerspective(query, np.linalg.inv(transform), (800, 800))
@@ -242,6 +260,8 @@ def evaluate(root, split):
                         "baseline": old,
                         "predicted": new,
                         "reason": reason,
+                        "full_pipeline": full_parts[identity].status,
+                        "full_pipeline_reason": full_parts[identity].reason,
                     }
                 )
             rows.append(
@@ -251,6 +271,9 @@ def evaluate(root, split):
                     "registered": transform is not None,
                     "inliers": inliers,
                     "transform": transform.tolist() if transform is not None else None,
+                    "full_pipeline_registered": full_result.cad_to_image is not None,
+                    "full_pipeline_alignment_support": full_result.alignment_support,
+                    "full_pipeline_warnings": full_result.warnings,
                     "parts": parts,
                 }
             )
@@ -270,22 +293,29 @@ def main():
         "dataset": "PCAD Router 2700642",
         "source": "https://github.com/tmdt-buw/pcad-dataset",
         "split": args.split,
-        "scope": "Front-facing subset with normal-reference camera calibration. Shared part classifier and real-photo SIFT registration; original app whole-casing outline gate is not evaluated. No ground-truth mask used as detector input. Not arbitrary-pose validation.",
+        "scope": "Front-facing subset with normal-reference camera calibration. Component-only results are reported separately from the full app, which includes outline, visibility and exposure checks. No ground-truth mask used as detector input. Not arbitrary-pose or metric validation.",
         "baseline": summary(rows, "baseline"),
         "improved": summary(rows, "predicted"),
+        "full_pipeline": summary(rows, "full_pipeline", "full_pipeline_registered"),
         "calibration": calibration,
         "detector_sha256": {
             p.name: hashlib.sha256(p.read_bytes()).hexdigest()
             for p in [
                 Path(__file__).with_name("inspection.py"),
                 Path(__file__).with_name("appearance.py"),
+                Path(__file__).with_name("registration.py"),
+                Path(__file__),
             ]
         },
         "trials": rows,
     }
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / f"comparison-{args.split}.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps({"baseline": result["baseline"], "improved": result["improved"]}, indent=2))
+    print(
+        json.dumps(
+            {key: result[key] for key in ("baseline", "improved", "full_pipeline")}, indent=2
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -169,3 +169,20 @@ def test_resampling_preserves_erased_bolt_detection(tmp_path, profile):
     assert cv2.imwrite(str(query), image)
     result = inspect(DATA, query)
     assert {part.stencil for part in result.parts if part.status == "missing"} == {25}
+
+
+@pytest.mark.skipif(not (DATA / "0000.json").is_file(), reason="Assignment images stay local")
+def test_gamma_does_not_turn_an_erased_bolt_into_a_present_part(tmp_path):
+    from vizexperts.inspection import read_labels
+
+    image, _ = perturb(
+        read_image(DATA / "BG_00_TestImage3.png"), read_labels(DATA / "Mask_00_00.bmp"), "gamma"
+    )
+    path = tmp_path / "gamma.png"
+    assert cv2.imwrite(str(path), image)
+    result = inspect(DATA, path)
+    assert result.cad_to_image is not None
+    assert next(part for part in result.parts if part.stencil == 25).status in {
+        "missing",
+        "uncertain",
+    }

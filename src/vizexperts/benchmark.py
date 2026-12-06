@@ -1,6 +1,7 @@
 """Deterministic image stress tests; these are not new 3D camera captures."""
 
 import argparse
+import hashlib
 import json
 import tempfile
 from collections import Counter
@@ -98,6 +99,8 @@ def summarize(trials):
             counts["missing_total"] += truth == "missing"
             counts["missing_found"] += truth == predicted == "missing"
             counts["false_missing"] += truth == "present" and predicted == "missing"
+            counts["false_present"] += truth == "missing" and predicted == "present"
+            counts["review"] += predicted == "uncertain"
     return dict(counts)
 
 
@@ -137,6 +140,16 @@ def run_suite(root, destination, inspector=inspect, split=None):
                 print(case.name, photo.name, profile, summarize([trial]), flush=True)
     report = {
         "scope": "Synthetic 2D transformations of the five supplied photos; not independent camera captures.",
+        "detector_sha256": {
+            name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
+            for name in (
+                "inspection.py",
+                "appearance.py",
+                "registration.py",
+                "features.py",
+                "benchmark.py",
+            )
+        },
         "summary": summarize(trials),
         "splits": {
             group: summarize([t for t in trials if t["split"] == group])

@@ -1,0 +1,28 @@
+{
+  "labels.png": [
+    {
+      "Name": "Casing",
+      "StencilValue": 1
+    },
+    {
+      "Name": "Mounting nut 1",
+      "StencilValue": 2
+    },
+    {
+      "Name": "Mounting nut 2",
+      "StencilValue": 3
+    },
+    {
+      "Name": "Mounting nut 3",
+      "StencilValue": 4
+    },
+    {
+      "Name": "Mounting nut 4",
+      "StencilValue": 5
+    },
+    {
+      "Name": "Hidden rear fastener",
+      "StencilValue": 6
+    }
+  ]
+}

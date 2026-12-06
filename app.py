@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -20,13 +21,26 @@ st.title("Assembly inspection")
 st.caption(
     "Compare physical parts with the CAD assembly. Inspect the evidence before accepting a result."
 )
+demo_mode = os.environ.get("VIZEXPERTS_DEMO_MODE", "true").lower() != "false"
+if demo_mode:
+    st.info(
+        "Generated sample images demonstrate the workflow. This hosted demo does not accept uploads."
+    )
 
 with st.sidebar:
     st.header("Inspection inputs")
-    root = Path(st.text_input("Dataset folder", "data"))
+    root = (
+        Path(__file__).resolve().parent / "demo"
+        if demo_mode
+        else Path(st.text_input("Dataset folder", "data"))
+    )
     cases = sorted({p.parent for p in root.rglob("0000.json")}) if root.is_dir() else []
     if not cases:
-        st.info("Download the assignment files into data/, preserving the TestCase2 folder.")
+        st.info(
+            "Bundled demo inputs are missing. Run: python -m vizexperts.demo"
+            if demo_mode
+            else "Download the assignment files into data/, preserving the TestCase2 folder."
+        )
         st.stop()
     case = st.selectbox(
         "Assembly view", cases, format_func=lambda p: "Front view" if p == root else p.name
@@ -36,8 +50,10 @@ with st.sidebar:
         st.error("This case has no BG*.png photos. Check the dataset folder.")
         st.stop()
     photo = st.selectbox("Real image", photos, format_func=lambda p: p.name)
-    uploaded = st.file_uploader(
-        "Additional photo of this assembly view", type=["png", "jpg", "jpeg"]
+    uploaded = (
+        None
+        if demo_mode
+        else st.file_uploader("Additional photo of this assembly view", type=["png", "jpg", "jpeg"])
     )
     if uploaded is not None:
         content = uploaded.getvalue()
@@ -52,7 +68,11 @@ with st.sidebar:
             st.stop()
     run = st.button("Inspect assembly", type="primary", width="stretch")
     st.divider()
-    st.caption("Photos stay on this computer. No paid services.")
+    st.caption(
+        "Generated samples only. No uploads are accepted."
+        if demo_mode
+        else "Uploaded photos are saved in the dataset's .uploads folder until you delete them."
+    )
 
 
 if run:
@@ -167,7 +187,7 @@ with inspection_tab:
             for warning in result.warnings:
                 st.write(warning)
             st.write(
-                "The detector registers photos to the supplied real reference and normalizes lighting using casing pixels. Synthetic angle and lighting stress tests are available; independent camera captures have not been evaluated."
+                "The detector registers photos to the supplied real reference and normalizes lighting using casing pixels. Validation covers the supplied assembly photos and a separate front-facing Router dataset; it does not establish performance for arbitrary camera views."
             )
         pdf = io.BytesIO()
         report_image(cad, real, labels, result).save(

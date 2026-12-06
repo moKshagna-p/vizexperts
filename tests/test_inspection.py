@@ -6,32 +6,8 @@ import numpy as np
 import pytest
 
 from vizexperts.inspection import inspect, load_case, read_labels
+from vizexperts.registration import normalize_lighting
 from vizexperts.report import architecture_image, export, inventory_image
-
-
-@pytest.fixture
-def assembly(tmp_path):
-    labels = np.zeros((400, 400), np.uint8)
-    labels[40:360, 40:360] = 1
-    polygon = np.array([[175, 155], [225, 155], [250, 200], [225, 245], [175, 245], [150, 200]])
-    cv2.fillPoly(labels, [polygon], 2)
-    cad = np.zeros((400, 400, 3), np.uint8)
-    cad[labels == 1] = (100, 100, 100)
-    cad[labels == 2] = (210, 210, 210)
-    rgb_mask = np.zeros_like(cad)
-    rgb_mask[:, :, 2] = labels
-    cv2.imwrite(str(tmp_path / "Mask_00_00.bmp"), rgb_mask)
-    cv2.imwrite(str(tmp_path / "FG_00.png"), cad)
-    cv2.imwrite(str(tmp_path / "BG_00.png"), cad)
-    mapping = {
-        "Mask_00_00.bmp": [
-            {"Name": "Casing", "StencilValue": 1},
-            {"Name": "Front bolt", "StencilValue": 2},
-            {"Name": "Hidden rear nut", "StencilValue": 3},
-        ]
-    }
-    (tmp_path / "0000.json").write_text(json.dumps(mapping))
-    return tmp_path, cad, labels
 
 
 def test_red_channel_mask_preserves_ids(assembly):
@@ -65,6 +41,15 @@ def test_removed_bolt_is_missing_without_marking_casing_missing(assembly):
     cv2.imwrite(str(directory / "BG_00.png"), image)
     result = inspect(directory, directory / "BG_00.png")
     assert [part.status for part in result.parts] == ["present", "missing", "not_observable"]
+
+
+def test_large_fastener_is_not_used_to_fit_lighting_correction(assembly):
+    _, reference, labels = assembly
+    query = reference.copy()
+    query[labels == 2] = 100
+    corrected = normalize_lighting(reference, query, labels, np.ones(labels.shape, bool))
+    interior = cv2.erode((labels == 2).astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+    assert np.abs(corrected[interior].astype(float) - query[interior]).max() <= 1
 
 
 def test_wrong_alignment_produces_review_instead_of_presence_decisions(assembly):

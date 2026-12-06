@@ -75,11 +75,12 @@ def estimate_transform(reference, query, labels):
 
 
 def normalize_lighting(reference, aligned, labels, valid):
-    # Fit illumination on casing pixels only, so expected fasteners cannot be painted into evidence.
+    # shortcut: the largest region is the casing datum; other layouts need explicit calibration regions.
     stable = np.zeros(labels.shape, np.uint8)
-    for value, count in zip(*np.unique(labels, return_counts=True)):
-        if value and count > labels.size * 0.02:
-            stable[labels == value] = 1
+    values, counts = np.unique(labels, return_counts=True)
+    counts[values == 0] = 0
+    if counts.max() > labels.size * 0.02:
+        stable[labels == values[np.argmax(counts)]] = 1
     stable = cv2.erode(stable, np.ones((15, 15), np.uint8))
     reference_gray = cv2.cvtColor(reference, cv2.COLOR_BGR2GRAY)
     gray = cv2.cvtColor(aligned, cv2.COLOR_BGR2GRAY)

@@ -65,3 +65,18 @@ def test_cad_material_mismatch_disables_reflected_colour_evidence(coloured_part)
     query[40:120, 50:130] = 100
     assert reference_colour_support(reference, query, region, bbox, cad) is None
     assert reference_colour_support(reference, query, region, bbox, reference) == 0
+
+
+def test_remaining_boundary_cannot_hide_lost_reference_surface_detail():
+    reference = np.full((200, 200, 3), 80, np.uint8)
+    region = np.ones((80, 80), np.uint8)
+    bbox = (60, 60, 80, 80)
+    reference[60:140, 60:140] = 170
+    for y in range(65, 135, 10):
+        for x in range(65, 135, 10):
+            cv2.circle(reference, (x, y), 2, (90, 90, 90), -1)
+    query = reference.copy()
+    query[63:137, 63:137] = 110
+
+    assert classify_part(reference, reference, region, bbox)[0] == "present"
+    assert classify_part(reference, query, region, bbox)[0] == "uncertain"

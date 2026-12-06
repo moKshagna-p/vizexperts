@@ -188,9 +188,12 @@ def classify_part(reference, real, region, bbox, cad=None):
         status = "uncertain"
     if status == "missing" and min(width, height) / max(width, height) < 0.35:
         status = "uncertain"
-    if status == "present" and support < 0.65:
-        _, reference_std, _, _ = part_evidence(reference, region, bbox)
-        if std < reference_std * 0.60:
+    if status == "present" and (support < 0.65 or flat > 0.75):
+        _, reference_std, reference_flat, _ = part_evidence(reference, region, bbox)
+        # A remaining seat or rim cannot establish presence when surface detail has disappeared.
+        if (support < 0.65 and std < reference_std * 0.60) or (
+            flat > 0.75 and flat > reference_flat + 0.15
+        ):
             status = "uncertain"
     reasons = {
         "present": "Expected boundary and/or local surface evidence is visible",

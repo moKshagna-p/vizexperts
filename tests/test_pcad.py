@@ -1,8 +1,11 @@
+import json
 import struct
 
+import cv2
 import numpy as np
 import pytest
 
+from vizexperts import pcad
 from vizexperts.pcad import CORNERS, XYZ, camera, rasterize, read_stl, summary
 
 
@@ -55,3 +58,42 @@ def test_review_is_counted_as_unresolved_instead_of_correct():
     assert result["parts"] == 3 and result["correct"] == 1
     assert result["missing_total"] == 2 and result["missing_found"] == 1
     assert result["false_missing"] == result["review"] == 1
+
+
+def test_full_pipeline_evaluation_keeps_the_apps_alignment_gate(assembly, monkeypatch):
+    directory, image, labels = assembly
+    monkeypatch.setattr(pcad, "CORNERS", {0: []})
+    monkeypatch.setattr(pcad, "PARTS", {2: "connector_bottom_right"})
+    root = directory / "pcad"
+    image = cv2.resize(image, (800, 800))
+    labels = cv2.resize(labels, (800, 800), interpolation=cv2.INTER_NEAREST)
+    shifted = cv2.warpAffine(image, np.float32([[1, 0, 140], [0, 1, 130]]), (800, 800))
+    entries = next(iter(json.loads((directory / "0000.json").read_text()).values()))
+    calibration = []
+    for frame in (6, 66):
+        case = root / "projected" / f"{frame:03}"
+        images = {
+            case / "labels.png": labels,
+            case / "FG_00.png": image,
+            case / "BG_00.png": shifted,
+            root / "renders" / f"{frame:03}.png": image,
+            root / "train/good" / f"{frame:03}.png": shifted,
+            root / "train/good" / f"{frame + 1:03}.png": shifted,
+            root / "test/defect-bottom-right" / f"{frame:03}.png": shifted,
+        }
+        for path, pixels in images.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            assert cv2.imwrite(str(path), pixels)
+        (case / "0000.json").write_text(json.dumps({"labels.png": entries}))
+        calibration.append({"frame": frame, "affine": [[1, 0, 0], [0, 1, 0]]})
+    (root / "projection-calibration.json").write_text(json.dumps(calibration))
+
+    rows = pcad.evaluate(root, "heldout")
+
+    assert len(rows) == 4
+    assert any(row["registered"] for row in rows)
+    assert not any(row["full_pipeline_registered"] for row in rows)
+    assert all(part["full_pipeline"] == "uncertain" for row in rows for part in row["parts"])
+    result = summary(rows, "full_pipeline", "full_pipeline_registered")
+    assert result["registered_images"] == 0
+    assert result["review"] == 4 and result["correct"] == 0
