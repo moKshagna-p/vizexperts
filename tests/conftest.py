@@ -27,3 +27,17 @@ def assembly(tmp_path):
     }
     (tmp_path / "0000.json").write_text(json.dumps(mapping))
     return tmp_path, cad, labels
+
+
+@pytest.fixture
+def four_uploads(assembly):
+    directory, image, labels = assembly
+    image[labels == 2] = 100
+    ok, encoded = cv2.imencode(".jpeg", image)
+    assert ok
+    return {
+        "real": ("assembly_Real.jpeg", encoded.tobytes()),
+        "cad": ("assembly_CAD.png", (directory / "FG_00.png").read_bytes()),
+        "mask": ("assembly_Mask.png", (directory / "Mask_00_00.bmp").read_bytes()),
+        "mapping": ("assembly_PartNamesToPixelMap.json", (directory / "0000.json").read_bytes()),
+    }
