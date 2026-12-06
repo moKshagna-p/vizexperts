@@ -19,68 +19,59 @@ uv run --frozen streamlit run app.py --server.address 127.0.0.1
 ```
 
 Python 3.12 and 3.13 are supported. `.python-version` selects 3.12 by default.
-The command above binds to `127.0.0.1`. By default, the app runs a read-only demo
-using generated images bundled under `demo/`. Dataset-folder editing and uploads
-are disabled, even when private assignment data exists on the server.
+The app starts with generated samples from `demo/`. Choose **Upload four files**
+to inspect an assignment input set. No healthy reference photo is required.
 
-To inspect private assignment files on your own computer, explicitly enable local
-inspection mode and keep the loopback address:
+## Hosted app
+
+Open [VizExperts Assembly Inspection](https://vizexperts.streamlit.app/).
+
+1. Choose **Upload four files**.
+2. Select the Real photograph, CAD render, part mask, and part mapping JSON.
+3. Choose **Inspect assembly** and review both overlays and the complete inventory.
+4. Download the inspection PDF and part results. The second tab contains the
+   high-level architecture for Problem 2.
+5. Choose **Clear uploaded files and results** when finished.
+
+The default generated example `BG_01_Missing_two_nuts.png` produces three present,
+two missing candidates and one hidden part. Generated examples demonstrate the
+workflow; they do not establish accuracy on real assemblies. Their provenance is
+in [demo/README.md](demo/README.md).
+
+Working upload files use a private temporary directory and are removed after
+processing. Uploaded bytes and results belong to the current Streamlit session;
+Clear and switching away from uploads release completed server uploads. Result
+images and downloads travel inline to that browser rather than through a shared
+media URL. There is no user-editable server-folder path or persistent upload folder.
+Clearing while an upload is still in flight has not been tested; allow uploads to
+finish before clearing. This prototype does not provide account-level access control.
+
+The existing Community Cloud deployment uses repository `moKshagna-p/vizexperts`,
+branch `feat/cad-inspection`, entrypoint `app.py`, and Python **3.12**. Keep the
+normal environment settings; no secrets or private dataset files are needed.
+The locked dependencies are in `pyproject.toml` and `uv.lock`.
+
+For a local shortcut to cases already under the repository's `data/` directory:
 
 ```sh
 VIZEXPERTS_DEMO_MODE=false uv run --frozen streamlit run app.py --server.address 127.0.0.1
 ```
 
-Only the exact value `false` (case insensitive) enables local inspection mode.
-Do not enable it on a shared or public host. In local inspection mode, uploads are
-stored in the selected dataset's `.uploads/` folder until manually deleted.
+Only the exact value `false` (case insensitive) exposes **Local assignment**.
+Keep this option off on shared hosts to avoid displaying any server-side dataset.
 
-## Streamlit Community Cloud
+## Four-file input contract
 
-The hosted demo uses generated samples and accepts no uploads. It does not need
-the ignored `data/`, `outputs/` or `.codex/` directories, and it uses no paid API.
-The sample provenance and regeneration command are in [demo/README.md](demo/README.md).
+| Role | Assignment filename | Original supplied filename |
+| --- | --- | --- |
+| Real photograph | `<case>_Real.jpeg` | `BG_00.png` or `BG_00_TestImage*.png` |
+| CAD render | `<case>_CAD.png` | `FG_00.png` |
+| Part mask | `<case>_Mask.png` | `Mask_00_00.bmp` |
+| Part mapping | `<case>_PartNamesToPixelMap.json` | `0000.json` |
 
-After the tested revision has been pushed to GitHub:
-
-1. Sign in at [Streamlit Community Cloud](https://share.streamlit.io/).
-2. Select repository `moKshagna-p/vizexperts`, branch `feat/cad-inspection`, and
-   entrypoint `app.py`. The repository is private, so authorize the account's
-   repository access if Streamlit requires it.
-3. Select Python **3.12** in Advanced settings. Keep the default demo mode;
-   no secrets are required. The repository includes `pyproject.toml` and `uv.lock`
-   for dependency installation.
-4. Deploy, then select `BG_01_Missing_two_nuts.png` and choose **Inspect assembly**.
-   The expected results are three present, two missing candidates and one hidden
-   part. PDF and JSON downloads are available. The dim-lighting and alignment-review
-   examples demonstrate the other supported paths.
-
-Keep uploads and folder editing disabled in the hosted app. Enabling uploads for
-multiple users needs a separate privacy and resource-isolation review. Synthetic
-demo results do not establish accuracy on physical assemblies.
-
-## Assembly inputs
-
-The assignment dataset is not distributed with this repository. Obtain the
-original assignment files and preserve this layout:
-
-```text
-data/
-  0000.json
-  FG_00.png
-  Mask_00_00.bmp
-  BG_00.png
-  BG_00_TestImage.png
-  BG_00_TestImage2.png
-  BG_00_TestImage3.png
-  TestCase2/
-    0000.json
-    FG_00.png
-    Mask_00_00.bmp
-    BG_00.png
-```
-
-Each view needs a CAD render (`FG_00.png`), a real reference photo at the matching
-CAD pose (`BG_00.png`), a part mask, and one JSON mapping. The mapping format is:
+Uploads assign each file an explicit role, so both naming schemes work. Local
+and CLI cases support the assignment suffixes and the legacy names. Use one CAD,
+one mask and one mapping per case directory. The supplied mapping schema is:
 
 ```json
 {
@@ -93,46 +84,67 @@ CAD pose (`BG_00.png`), a part mask, and one JSON mapping. The mapping format is
 
 Mask IDs must be unique integers from 1 to 255; 0 is background. Names must be
 unique and nonempty. The mask can contain grayscale IDs or IDs in its red channel.
-It must have exactly the CAD render's dimensions. Use a filename without a path
-in the mapping. For the original assignment's filename mismatch, the loader falls
-back to `Mask_00_00.bmp` and records a warning.
+It must exactly match the CAD dimensions. A mapping mask name must not contain a
+path. The loader reports a warning when it resolves a supplied mask under a
+different name, including the original TestCase2 filename mismatch.
 
-Photos must be 8-bit RGB/RGBA images, at least 32 pixels on each side and at most
-25 megapixels. Additional PNG/JPEG photos can be uploaded in local inspection mode or passed to
-the CLI. They must show geometrically comparable surfaces; new 3D viewpoints
-need their own CAD view, mask and reference. Uploaded photos are retained under
-the selected dataset folder's `.uploads/` directory until manually removed.
+Limits: 64 MiB per image, 1 MiB JSON, and 100 MiB total. Image sides must be
+32–32766 pixels with at most 25 megapixels. Photos and CAD must decode as 8-bit
+RGB/RGBA. The uploader accepts JPEG/PNG photos, PNG CAD renders, and PNG/BMP masks.
+
+The four-file path verifies CAD outline and overlapping assembly contours before
+checking local boundaries and surface evidence. CAD colours are not treated as
+physical paint or material colours. If direct alignment fails, feature matching
+attempts a CAD-to-photo homography; unverified geometry stays in review.
+
+For legacy reference-assisted callers, a separate matching `BG_00.png` can improve
+registration and supply normal appearance evidence. The query is never used as
+its own healthy reference. Lighting correction in that optional path uses the
+largest foreground CAD region as a stable casing datum. New 3D viewpoints need a
+corresponding CAD view and mask; a homography cannot recover unseen 3D surfaces.
 
 ## Inspect and export
 
 ```sh
-# Inspect all BG*.png photos in every case below data/.
-uv run --frozen vizexperts data --output outputs/assignment
+# Inspect a directory containing only one four-file case.
+uv run --frozen vizexperts /path/to/case --output outputs/assignment
 
-# Inspect another photo against one case.
-uv run --frozen vizexperts data --image /path/to/photo.jpg --output outputs/photo
+# Inspect a specific photo against one case.
+uv run --frozen vizexperts /path/to/case --image /path/to/photo.jpg --output outputs/photo
 ```
 
-The CLI writes `submission.pdf`, `summary.json`, and a numbered directory per
-photo containing annotated CAD/photo images, `report.png`, `results.json` and
-`parts.csv`. The app offers PDF and JSON downloads. Rerunning into the same output
-directory replaces files with matching names; use a new directory to retain a run.
+Without `--image`, the CLI finds `BG*.png` and `*_Real.jpeg`, `*_Real.jpg`,
+`*_Real.png` photos recursively in case directories. It writes `submission.pdf`,
+`summary.json`, and a numbered directory per photo with CAD/Real overlays,
+`report.png`, `results.json`, and `parts.csv`. The PDF includes every JSON part and
+the Problem 2 architecture. Use a new output directory to retain earlier runs.
 
 Result meanings:
 
 - `present`: supporting evidence at the expected location.
-- `missing`: missing candidate; displacement, occlusion or the wrong colour can
-  produce the same evidence and require review.
+- `missing`: missing candidate; displacement or occlusion can give the same evidence.
 - `uncertain`: conflicting evidence, failed alignment, cropping or lost exposure.
 - `not_observable`: no usable CAD region in this view; another view is needed.
 - `U` markers: visible differences without an individual CAD part identity.
 
-Evidence scores are heuristic values, not calibrated probabilities. A boundary
-alone cannot establish presence when expected surface detail has disappeared.
-Lighting correction uses the largest foreground CAD region as the stable casing
-datum and excludes the other parts. Assemblies without a stable casing as their
-largest region need explicit calibration regions before this assumption can be
-used safely.
+Hidden or unlabelled parts cannot be assigned invented present/absent decisions.
+Evidence scores are heuristic values, not calibrated probabilities. These results
+require visual review and do not certify complete assembly correctness.
+
+## Submission checklist
+
+1. Run the app with the actual assignment files and inspect the highlighted regions.
+2. Capture the CAD/Real overlays, part inventory, and Problem 2 architecture tab.
+3. Attach the output screenshots and, where requested, the inspection PDF or source.
+4. Use the hosted app link above and provide repository access if sharing this
+   private repository with an evaluator. A private GitHub URL alone does not grant access.
+5. Submit through the assignment's Google Form only after reviewing its fields and
+   attachments. Preparing these artifacts does not submit the form.
+
+The prepared local package is `outputs/vizexperts-assignment-submission.zip`,
+including `screenshots/`, all five actual-input reports, `submission.pdf`, source
+hashes, verification details, and `source-code.zip`. Input data and output artifacts
+are intentionally excluded from Git; attach the prepared files separately.
 
 ## Tests and synthetic stress evaluation
 
